@@ -368,6 +368,10 @@ button:focus-visible{outline:4px solid var(--cream);outline-offset:4px}
 .days .btn{font-size:18px;background:var(--sky-mid);padding:12px 18px}
 .small{font-size:15px;opacity:.78;margin:12px 0 0;font-weight:600;line-height:1.4}
 .vlist{list-style:none;padding:0;margin:10px 0 0;text-align:left;font-size:16px;font-weight:600;line-height:1.6}
+.vpick{max-height:210px;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-top:12px;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+.vopt{border:2px solid #E3DDF5;border-radius:12px;background:#fff;color:var(--ink);font-weight:700;font-size:15px;padding:8px 12px;text-align:left}
+.vopt.on{border-color:var(--pink);background:var(--pink-soft)}
+.ttslog{text-align:left;font-size:12px;line-height:1.5;white-space:pre-wrap;background:#F4F1FF;border-radius:10px;padding:8px 10px;margin:12px 0 0;min-height:3em;font-family:ui-monospace,Menlo,monospace}
 .link-btn{border:0;background:none;color:var(--blue-deep);font-weight:800;font-size:16px;text-decoration:underline;padding:6px}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:51;overflow:hidden}
 .confetti i{position:absolute;top:-24px;width:12px;height:18px;border-radius:3px;animation:fall var(--t) linear var(--d) forwards}
@@ -621,46 +625,91 @@ function renderMiniTicket(){
 
 /* ---- Voice: reading voice by default, Daddy's recordings when they exist ---- */
 const canSpeak = "speechSynthesis" in window;
-let voice = null, sayToken = 0, clipSrc = null;
+const UA = navigator.userAgent;
+const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+const IS_APPLE = IS_IOS || /Macintosh/.test(UA);
+const VOICE_KEY = "eevie-voice";
+const PLAIN_KEY = "eevie-voice-plain";
+let voicePref = "", plainOnly = false;
+try{ voicePref = localStorage.getItem(VOICE_KEY) || ""; plainOnly = localStorage.getItem(PLAIN_KEY) === "1"; }catch(e){}
+let voice = null, sayToken = 0, clipSrc = null, lastCancelAt = 0;
+const liveUtterances = new Set(); // Chrome can drop speech whose utterance object gets cleaned up too early
+const ttsLog = [];
+function logTTS(msg){ ttsLog.push(new Date().toLocaleTimeString() + "  " + msg); if (ttsLog.length > 14) ttsLog.shift(); }
+const allVoices = () => { try{ return speechSynthesis.getVoices() || []; }catch(e){ return []; } };
 function pickVoice(){
-  try{
-    const vs = speechSynthesis.getVoices();
-    const local = vs.filter(v => v.localService);
-    const names = ["Samantha","Karen","Moira","Tessa","Jenny","Aria","Zira","Google US English"];
-    for (const list of [local, vs]){
-      for (const p of names){ const v = list.find(v => v.name.includes(p) && /^en/i.test(v.lang)); if (v) return v; }
-      const v = list.find(v => /^en[-_]US/i.test(v.lang)) || list.find(v => /^en/i.test(v.lang));
-      if (v) return v;
-    }
-    return null;
-  }catch(e){ return null; }
+  const vs = allVoices();
+  if (voicePref === "default") return null;
+  if (voicePref){ const v = vs.find(v => v.name === voicePref); if (v) return v; }
+  // Android and others: the phone's own default voice is the one that is surely installed.
+  if (!IS_APPLE) return null;
+  const local = vs.filter(v => v.localService);
+  for (const list of [local, vs]){
+    for (const p of ["Samantha","Karen","Moira","Tessa"]){ const v = list.find(v => v.name.includes(p) && /^en/i.test(v.lang)); if (v) return v; }
+    const v = list.find(v => /^en[-_]US/i.test(v.lang)) || list.find(v => /^en/i.test(v.lang));
+    if (v) return v;
+  }
+  return null;
 }
 if (canSpeak){ voice = pickVoice(); try{ speechSynthesis.onvoiceschanged = () => { voice = pickVoice(); }; }catch(e){} }
 function speakNow(text, onend){
-  let fired = false;
+  let fired = false, retried = false;
   const done = () => { if (fired) return; fired = true; clearTimeout(t); if (onend) onend(); };
-  const t = onend ? setTimeout(done, 1500 + text.length * 80) : null;
-  if (!canSpeak) return;
-  try{
-    const u = new SpeechSynthesisUtterance(text);
-    if (!voice) voice = pickVoice();
-    if (voice){ u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
-    u.rate = .9; u.pitch = 1.15;
-    if (onend){ u.onend = done; u.onerror = done; }
-    let started = false; u.onstart = () => { started = true; };
-    // Speak right now, while still inside her tap: iPhones and iPads stay silent if speech starts any later.
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-    // Some browsers drop speech that comes right after stopping other speech; nudge it once if that happened.
-    const tok = sayToken;
+  const t = onend ? setTimeout(done, 2500 + text.length * 80) : null;
+  if (!canSpeak){ logTTS("this browser can't speak"); return; }
+  const tok = sayToken;
+  if (speechSynthesis.speaking || speechSynthesis.pending){ try{ speechSynthesis.cancel(); }catch(e){} lastCancelAt = Date.now(); }
+  const attempt = plain => {
+    let u, started = false;
+    try{
+      u = new SpeechSynthesisUtterance(text);
+      if (!plain){
+        if (!voice) voice = pickVoice();
+        if (voice){ u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
+        u.rate = .9; u.pitch = 1.15;
+      }
+    }catch(e){ logTTS("couldn't set up speech"); return; }
+    const label = plain ? "phone's plain default voice" : voice ? voice.name : "phone's default voice";
+    const retry = why => {
+      if (retried || plain || tok !== sayToken) return false;
+      retried = true; logTTS(why + ", trying the phone's plain default voice");
+      try{ speechSynthesis.cancel(); }catch(e){} lastCancelAt = Date.now(); liveUtterances.delete(u);
+      setTimeout(() => { if (tok === sayToken) attempt(true); }, IS_IOS ? 0 : 300);
+      return true;
+    };
+    u.onstart = () => {
+      started = true; logTTS("speaking (" + label + ")");
+      if (plain && retried && !plainOnly){ plainOnly = true; try{ localStorage.setItem(PLAIN_KEY, "1"); }catch(e){} logTTS("will use the plain default voice from now on"); }
+    };
+    u.onend = () => { liveUtterances.delete(u); if (started) logTTS("finished"); done(); };
+    u.onerror = e => {
+      liveUtterances.delete(u);
+      const err = (e && e.error) || "unknown";
+      logTTS("error: " + err + " (" + label + ")");
+      if (!started && err !== "interrupted" && err !== "canceled" && retry("that voice failed")) return;
+      done();
+    };
+    liveUtterances.add(u);
+    const go = () => {
+      if (tok !== sayToken) return;
+      try{ speechSynthesis.resume(); }catch(e){}
+      try{ speechSynthesis.speak(u); logTTS("asked to speak (" + label + ")"); }catch(e){ logTTS("speak failed: " + e.message); }
+    };
+    // iPhone/iPad only allow speech started inside the tap. Chrome needs a moment after stopping other speech.
+    const wait = IS_IOS ? 0 : Math.max(0, 300 - (Date.now() - lastCancelAt));
+    if (wait) setTimeout(go, wait); else go();
+    // Still silent after a few seconds? Try once more with the phone's plain default voice.
     setTimeout(() => {
-      if (!started && tok === sayToken && !speechSynthesis.speaking && !speechSynthesis.pending){ try{ speechSynthesis.speak(u); }catch(e){} }
-    }, 600);
-  }catch(e){}
+      if (started || tok !== sayToken) return;
+      if (speechSynthesis.speaking && !speechSynthesis.pending) return; // something is talking; don't cut it off
+      retry("no sound after 3 seconds");
+    }, 3500 + wait);
+  };
+  attempt(plainOnly);
 }
 function stopClip(){ if (clipSrc){ const s = clipSrc; clipSrc = null; try{ s.stop(); }catch(e){} } }
 function say(text, onend){ sayToken++; stopClip(); speakNow(text, onend); }
-function hush(){ sayToken++; stopClip(); if (canSpeak) try{ speechSynthesis.cancel(); }catch(e){} }
+function hush(){ sayToken++; stopClip(); if (canSpeak) try{ speechSynthesis.cancel(); lastCancelAt = Date.now(); }catch(e){} }
 
 const clips = {}; // base name -> { buf, at, p }
 function decodeAudio(data){
@@ -1506,13 +1555,49 @@ function openPicker(){
     <div class="days">${labels.map((l,k) => `<button class="btn" data-k="${k}">${l}</button>`).join("")}</div>
     <div class="btn-row"><button class="btn pink" data-today>Back to today</button></div>
     <p class="small">${NAME} only ever gets today's game. Previewing doesn't change that, and it resets when the app reloads.</p>
+    <div class="btn-row"><button class="link-btn" data-tts>Test the reading voice</button></div>
     <div class="btn-row"><button class="link-btn" data-voices>Check Daddy's voice recordings</button></div>
     <div id="voiceList"></div>
     <div class="btn-row"><button class="link-btn" data-reset>Reset golden ticket punches</button></div>`;
   sheet.querySelectorAll("[data-k]").forEach(btn => btn.addEventListener("click", () => { preview = +btn.dataset.k; sessionPunches.clear(); hideOverlay("#parentOverlay"); renderHome(); }));
   sheet.querySelector("[data-today]").addEventListener("click", () => { preview = null; sessionPunches.clear(); hideOverlay("#parentOverlay"); renderHome(); });
   sheet.querySelector("[data-voices]").addEventListener("click", () => checkVoices($("#voiceList")));
+  sheet.querySelector("[data-tts]").addEventListener("click", openVoiceSheet);
   sheet.querySelector("[data-reset]").addEventListener("click", e => { try{ localStorage.removeItem(PUNCH_KEY); }catch(_){} sessionPunches.clear(); renderMiniTicket(); e.target.textContent = "Ticket reset (past days stay punched)"; });
+}
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" })[c]);
+let ttsLogTimer = null;
+function openVoiceSheet(){
+  const sheet = $("#parentSheet");
+  const render = () => {
+    const vs = allVoices().filter(v => /^en/i.test(v.lang));
+    const opts = [["", "Automatic (recommended)"], ["default", "Phone's default voice"],
+      ...vs.map(v => [v.name, `${v.name} · ${v.lang}${v.localService ? "" : " · needs internet"}`])];
+    sheet.innerHTML = `<h2>Reading voice</h2>
+      <p class="small">Tap Test. If you hear nothing, pick a different voice below and test again. Your choice is saved on this phone.</p>
+      <div class="btn-row"><button class="btn pink" data-test>▶ Test</button></div>
+      <div class="vpick">${opts.map(([n, l]) => `<button class="vopt${n === voicePref ? " on" : ""}" data-v="${encodeURIComponent(n)}">${esc(l)}</button>`).join("")}</div>
+      <pre class="ttslog" id="ttsLog"></pre>
+      <p class="small">Speech supported: ${canSpeak ? "yes" : "no"} · voices found: ${allVoices().length} · now using: ${esc(plainOnly ? "phone's plain default (automatic fallback)" : voice ? voice.name : "phone's default")}</p>
+      <div class="btn-row"><button class="btn ghost" data-back>Back</button></div>`;
+    sheet.querySelector("[data-test]").addEventListener("click", test);
+    sheet.querySelector("[data-back]").addEventListener("click", () => { clearInterval(ttsLogTimer); hush(); openPicker(); });
+    sheet.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => {
+      voicePref = decodeURIComponent(b.dataset.v); plainOnly = false;
+      try{ voicePref ? localStorage.setItem(VOICE_KEY, voicePref) : localStorage.removeItem(VOICE_KEY); localStorage.removeItem(PLAIN_KEY); }catch(e){}
+      voice = pickVoice(); render(); test();
+    }));
+    showLog();
+  };
+  const showLog = () => { const el = $("#ttsLog"); if (el) el.textContent = ttsLog.slice(-8).join("\n") || "(nothing yet)"; };
+  const test = () => {
+    ttsLog.length = 0;
+    say(`Hi ${NAME}! This is the reading voice. I love you!`);
+    clearInterval(ttsLogTimer); let n = 0;
+    ttsLogTimer = setInterval(() => { showLog(); if (++n > 30) clearInterval(ttsLogTimer); }, 300);
+  };
+  render();
+  if (!allVoices().length) setTimeout(() => { if ($("#ttsLog")) render(); }, 1200);
 }
 async function checkVoices(box){
   box.innerHTML = '<p class="small">Checking…</p>';
