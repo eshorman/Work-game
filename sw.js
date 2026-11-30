@@ -1,6 +1,6 @@
 // Keeps Eevie's games working with no internet.
 // If you ever change the icons or manifest, bump this version so devices refresh them.
-const CACHE = "eevie-v1";
+const CACHE = "eevie-v2-christmas";
 
 const CORE = [
   "./",
@@ -25,10 +25,26 @@ async function cacheFonts(cache){
   }catch(e){ /* no font offline just means the fallback rounded font is used */ }
 }
 
+// Daddy's voice recordings are optional: save whichever ones exist, skip the rest.
+async function warmVoice(bases, exts){
+  const cache = await caches.open(CACHE);
+  for (const base of bases || []){
+    for (const ext of exts || []){
+      const url = new URL(base + ext, self.registration.scope).href;
+      try{
+        const res = await fetch(url, { cache: "no-cache" });
+        if (res.ok){ await cache.put(url, res); break; }
+        if (res.status === 404) await cache.delete(url);
+      }catch(e){ return; } // offline: try again next launch
+    }
+  }
+}
+
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(CORE);
+    // "reload" skips the browser's HTTP cache so the new version is what gets saved.
+    await cache.addAll(CORE.map(u => new Request(u, { cache: "reload" })));
     await cacheFonts(cache);
     await self.skipWaiting();
   })());
@@ -40,6 +56,11 @@ self.addEventListener("activate", event => {
     await Promise.all(keys.filter(k => k.startsWith("eevie-") && k !== CACHE).map(k => caches.delete(k)));
     await self.clients.claim();
   })());
+});
+
+self.addEventListener("message", event => {
+  const d = event.data || {};
+  if (d.type === "warm-voice") event.waitUntil(warmVoice(d.bases, d.exts));
 });
 
 function withTimeout(ms, promise){
@@ -65,6 +86,22 @@ self.addEventListener("fetch", event => {
       }catch(e){
         return (await cache.match("./index.html")) || (await cache.match("./")) || Response.error();
       }
+    })());
+    return;
+  }
+
+  // Voice recordings: play the saved copy right away, and check for a newer one in the background.
+  if (url.origin === self.location.origin && url.pathname.includes("/voice/")){
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(url.href);
+      const network = fetch(req).then(res => {
+        if (res.ok) cache.put(url.href, res.clone());
+        else if (res.status === 404) cache.delete(url.href);
+        return res;
+      }).catch(() => null);
+      if (hit){ event.waitUntil(network); return hit; }
+      return (await network) || new Response("", { status: 504 });
     })());
     return;
   }
