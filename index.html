@@ -647,8 +647,15 @@ function speakNow(text, onend){
     if (voice){ u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
     u.rate = .9; u.pitch = 1.15;
     if (onend){ u.onend = done; u.onerror = done; }
-    if (speechSynthesis.speaking || speechSynthesis.pending){ speechSynthesis.cancel(); setTimeout(() => speechSynthesis.speak(u), 60); }
-    else speechSynthesis.speak(u);
+    let started = false; u.onstart = () => { started = true; };
+    // Speak right now, while still inside her tap: iPhones and iPads stay silent if speech starts any later.
+    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+    // Some browsers drop speech that comes right after stopping other speech; nudge it once if that happened.
+    const tok = sayToken;
+    setTimeout(() => {
+      if (!started && tok === sayToken && !speechSynthesis.speaking && !speechSynthesis.pending){ try{ speechSynthesis.speak(u); }catch(e){} }
+    }, 600);
   }catch(e){}
 }
 function stopClip(){ if (clipSrc){ const s = clipSrc; clipSrc = null; try{ s.stop(); }catch(e){} } }
@@ -700,17 +707,16 @@ function playClip(buf, onend){
 // Plays Daddy's recording if there is one, otherwise reads the text out loud.
 function sayOrClip(base, text, opts = {}){
   hush();
-  const token = sayToken;
   const c = clips[base];
-  if (c && c.buf){ playClip(c.buf, opts.onend); if (opts.onclip) opts.onclip(); return; }
-  if (clipKnownMissing(base)){ speakNow(text, opts.onend); return; }
-  let settled = false;
-  const fallback = setTimeout(() => { if (settled || token !== sayToken) return; settled = true; speakNow(text, opts.onend); }, 2500);
+  if (c && c.buf){ playClip(c.buf); if (opts.onclip) opts.onclip(); return; }
+  // Start the reading voice immediately, inside the tap (iPhones only allow speech that starts from a tap).
+  speakNow(text);
+  if (clipKnownMissing(base)) return;
+  // If Daddy's recording turns up a moment later, switch over to it.
+  const token = sayToken, t0 = Date.now();
   loadClip(base).then(buf => {
-    if (settled || token !== sayToken) return;
-    settled = true; clearTimeout(fallback);
-    if (buf){ playClip(buf, opts.onend); if (opts.onclip) opts.onclip(); }
-    else speakNow(text, opts.onend);
+    if (!buf || token !== sayToken || Date.now() - t0 > 1500) return;
+    hush(); playClip(buf); if (opts.onclip) opts.onclip();
   });
 }
 function noteFor(i){ return i >= N_DAYS ? HOME_DAY : DAYS[i]; }
@@ -724,7 +730,7 @@ let actx = null;
 function ac(){
   try{
     if (!actx){ const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; actx = new C(); }
-    if (actx.state === "suspended") actx.resume();
+    if (actx.state === "suspended"){ const p = actx.resume(); if (p && p.catch) p.catch(() => {}); }
     return actx;
   }catch(e){ return null; }
 }
@@ -757,13 +763,7 @@ const sfx = {
     return N.length * D;
   }
 };
-let unlocked = false;
-document.addEventListener("pointerdown", () => {
-  ac();
-  if (unlocked) return; unlocked = true;
-  try{ if (canSpeak && !speechSynthesis.speaking){ const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } }catch(e){}
-  preloadVoices();
-}, { capture:true });
+document.addEventListener("pointerdown", () => ac(), { capture:true });
 try{ if (navigator.audioSession) navigator.audioSession.type = "playback"; }catch(e){}
 
 /* ---- Screens & overlays ---- */
@@ -838,6 +838,7 @@ function renderHome(){
   }
   renderMiniTicket();
   renderedIndex = i;
+  preloadVoices(); // so Daddy's recording (if any) is ready before she taps
 }
 
 /* ---- Game control ---- */
