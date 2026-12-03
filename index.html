@@ -109,6 +109,9 @@ button:focus-visible{outline:4px solid var(--cream);outline-offset:4px}
   display:grid;place-items:center;box-shadow:0 7px 0 var(--pink-deep)}
 .mini:nth-child(even){border-color:var(--blue);background:radial-gradient(circle at 35% 30%,#fff,var(--blue-soft) 75%);box-shadow:0 7px 0 var(--blue-deep)}
 .mini:active{transform:translateY(4px)}
+.past-games{display:flex;gap:clamp(10px,3vw,16px);justify-content:center;margin-top:18px}
+.mini.past{width:clamp(56px,15vw,72px);font-size:clamp(28px,8vw,38px);border-width:4px;box-shadow:0 5px 0 var(--pink-deep)}
+.mini.past:nth-child(even){box-shadow:0 5px 0 var(--blue-deep)}
 .note-btn{border:3px solid var(--cream);background:linear-gradient(var(--pink),#E23D8F);border-radius:999px;padding:10px 24px;box-shadow:0 5px 0 var(--pink-deep);
   font-weight:800;font-size:clamp(19px,4.4vw,24px);display:inline-flex;align-items:center;gap:10px;animation:glow 2.2s ease-in-out infinite alternate}
 .note-btn .ic{font-size:28px;line-height:1}
@@ -389,6 +392,7 @@ button:focus-visible{outline:4px solid var(--cream);outline-offset:4px}
   .play-ring{width:124px;padding:7px}.play-emoji{font-size:62px}.play-label{font-size:20px;margin-top:-16px}
   .countdown{font-size:20px}.note-btn{padding:6px 18px;font-size:18px}
   .mini{width:66px;font-size:34px;border-width:5px}
+  .mini.past{width:48px;font-size:24px;border-width:3px}.past-games{margin-top:12px}
   .orn-btn{width:58px;font-size:32px}.act{width:84px}.dl-actions{min-height:96px}
 }
 @media (min-aspect-ratio:5/4){
@@ -877,8 +881,12 @@ function renderHome(){
 
   const pz = $("#playZone");
   if (!isHome){
-    pz.innerHTML = `<button class="play-btn" id="playBtn" aria-label="Play ${DAYS[i].title}"><span class="play-ring"><span class="play-circle"><span class="play-emoji emo">${DAYS[i].icon}</span></span></span><span class="play-label">Play!</span></button>`;
+    // Today's game is the big button; earlier days' games sit underneath so she can play them again.
+    const past = DAYS.slice(0, i);
+    pz.innerHTML = `<button class="play-btn" id="playBtn" aria-label="Play ${DAYS[i].title}"><span class="play-ring"><span class="play-circle"><span class="play-emoji emo">${DAYS[i].icon}</span></span></span><span class="play-label">Play!</span></button>`
+      + (past.length ? `<div class="past-games">${past.map((d,k) => `<button class="mini past emo" data-k="${k}" aria-label="Play ${d.title} again">${d.icon}</button>`).join("")}</div>` : "");
     $("#playBtn").addEventListener("click", () => startGame(i));
+    pz.querySelectorAll(".mini").forEach(b => b.addEventListener("click", () => startGame(+b.dataset.k)));
     $("#noteBtn").innerHTML = '<span class="ic emo">💌</span><span>Message from Daddy</span>';
   } else {
     pz.innerHTML = `<p class="again-label">Play them all again!</p><div class="all-games">${DAYS.map((d,k)=>`<button class="mini emo" data-k="${k}" aria-label="Play ${d.title}">${d.icon}</button>`).join("")}</div>`;
