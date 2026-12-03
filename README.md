@@ -13,6 +13,8 @@ Each day unlocks a new game and a message from Daddy, using the clock on her dev
 | Fri 12/4 | 🔔 Jingle bell hide and seek: watch the presents shuffle and find the bell |
 | Sat 12/5 | 🏡 Daddy's home: good-morning message, and all the games unlocked |
 
+Earlier days' games stay on the home screen as small buttons under the big Play button, so she can play them again whenever she wants.
+
 Each game she finishes punches her golden ticket ✨🚂 (top-left corner of the home screen).
 
 ## Grown-up stuff
